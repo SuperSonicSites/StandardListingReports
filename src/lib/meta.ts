@@ -412,7 +412,8 @@ function numbersIn(text: string): Set<string> {
 
 /**
  * Return only the candidates that GENUINELY match this listing — never a best-effort guess.
- * A post qualifies if its caption contains the MLS# (as a whole token) OR both the street
+ * A post qualifies if its caption contains the MLS# (as a whole token, or as a whole digit run
+ * such as the one inside a "nowforsale.co/mls10405428" link) OR both the street
  * name AND a civic/unit number from the address. Recency is a tiebreaker among real matches,
  * never a qualifier on its own — otherwise an unrelated recent post (a testimonial, a market
  * update) would be surfaced and auto-selected. No qualifying post ⇒ empty array ⇒ the form
@@ -428,8 +429,10 @@ export function rankCandidates(candidates: MetaCandidate[], ctx: RankContext, li
       const capTokens = new Set(tokenize(candidate.caption));
       const capNumbers = numbersIn(candidate.caption);
       let score = 0;
-      // MLS# as a whole token — NOT a substring (which could match inside a price like $174,010).
-      if (mls && capTokens.has(mls)) score += 100;
+      // MLS# as a whole token or a whole digit run — NOT a substring (which could match inside
+      // a price like $174,010). The digit run catches an MLS# glued into a link, like the
+      // "nowforsale.co/mls10405428" links listing posts carry, which tokenize keeps as one token.
+      if (mls && (capTokens.has(mls) || capNumbers.has(mls))) score += 100;
       // Address: street name AND a civic/unit number must BOTH appear. A listing post has
       // both ("985 Academy Way"); a testimonial/market-update/holiday post has neither.
       const nameHit = nameTokens.some((t) => capTokens.has(t));

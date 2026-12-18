@@ -145,3 +145,33 @@ export async function listRecentRecords(module: string, fields: string[], perPag
   }
   return body.data as Record<string, unknown>[];
 }
+
+/**
+ * The Contact under this Account that has this email address (Email or Secondary Email,
+ * any letter case), or undefined. Never throws: a failed lookup only leaves the Contact
+ * empty, it must never stop an order.
+ */
+export async function findContactId(email: string, accountId: string): Promise<string | undefined> {
+  const wanted = email.trim().toLowerCase();
+  if (!wanted) return undefined;
+  try {
+    // `email` searches every email field and also matches partly, so compare exactly below.
+    const query = new URLSearchParams({ email: wanted, fields: "Email,Secondary_Email,Account_Name" });
+    const response = await call(`/crm/v8/Contacts/search?${query}`);
+    if (response.status === 204) return undefined;
+    const body = (await response.json().catch(() => null)) as { data?: unknown; code?: string } | null;
+    if (!response.ok || !Array.isArray(body?.data)) {
+      console.error(`[zoho] contact lookup failed: HTTP ${response.status} ${body?.code ?? ""}`.trim());
+      return undefined;
+    }
+    const match = (body.data as Record<string, any>[]).find(
+      (row) =>
+        row.Account_Name?.id === accountId &&
+        [row.Email, row.Secondary_Email].some((value) => String(value ?? "").trim().toLowerCase() === wanted)
+    );
+    return match ? String(match.id) : undefined;
+  } catch {
+    console.error("[zoho] contact lookup: no response");
+    return undefined;
+  }
+}

@@ -3,7 +3,7 @@ import { canAccessClient, sessionEmail } from "../../lib/auth";
 import { normalizeListingAd, validateListingAd, type ListingAdInput } from "../../lib/listing-ads";
 import { readClient } from "../../lib/storage";
 import type { ClientProfile } from "../../lib/types";
-import { createRecord, listRecentRecords, zohoConfigured } from "../../lib/zoho";
+import { createRecord, findContactId, listRecentRecords, zohoConfigured } from "../../lib/zoho";
 
 export const prerender = false;
 
@@ -74,7 +74,12 @@ function toRecord(input: ListingAdInput, accountId: string, now: Date) {
   };
 }
 
-type ListingAdRecord = ReturnType<typeof toRecord>;
+// Contact is the person who sent the order: the CRM Contact under the brokerage's Account
+// whose email is the signed-in email. The report email draft goes to this Contact. The
+// old Zoho form set it; without it "Make Report Email Draft" has nobody to write to.
+// No match (an admin sending for a team, or an address that isn't a Contact yet) leaves
+// it empty for staff to pick, as before: the app never creates Contacts.
+type ListingAdRecord = ReturnType<typeof toRecord> & { Contact?: { id: string } };
 
 // Written fields that identify a request (Name is only the address plus a day).
 const MATCHED = ["Listing_Address", "Ad_Budget", "Location_Targeting", "Realtor_Stats", "Dropbox_Google_Drive", "Notes_Special_Requests"] as const;
@@ -97,7 +102,7 @@ async function findEarlier(record: ListingAdRecord, since: number): Promise<stri
   return match ? String(match.id) : undefined;
 }
 
-async function attempt(record: ListingAdRecord, lookFirst: boolean, since: number): Promise<Outcome> {
+async function attempt(record: ListingAdRecord, email: string, lookFirst: boolean, since: number): Promise<Outcome> {
   if (lookFirst) {
     try {
       const id = await findEarlier(record, since);
@@ -106,6 +111,13 @@ async function attempt(record: ListingAdRecord, lookFirst: boolean, since: numbe
       console.error("[listing-ad] could not check CRM for an earlier record:", error instanceof Error ? error.message : error);
       return { kind: "uncertain" }; // can't tell — never risk a duplicate
     }
+  }
+  // Looked up here, after the submission is registered, so a double click still makes
+  // one record. A retry reuses the first attempt's record, Contact included.
+  if (!record.Contact) {
+    const contactId = await findContactId(email, record.Brokerage.id);
+    if (contactId) record.Contact = { id: contactId };
+    else console.log(`[listing-ad] no Contact under Account ${record.Brokerage.id} for the sender's email`);
   }
   const outcome = await createRecord(MODULE, record);
   return outcome.kind === "created" ? { ...outcome, name: record.Name } : outcome;
@@ -140,7 +152,8 @@ function respond(outcome: Outcome, replay: boolean) {
 }
 
 export const POST: APIRoute = async ({ request }) => {
-  if (!sessionEmail(request)) {
+  const email = sessionEmail(request);
+  if (!email) {
     return json(401, { ok: false, code: "signin", error: "Sign-in required." });
   }
   // JSON only: with the SameSite=Lax session cookie this keeps cross-site form posts out.
@@ -192,7 +205,7 @@ export const POST: APIRoute = async ({ request }) => {
 
   // One submission id is one request. While it is unanswered its content stays the first
   // attempt's (the browser locks the form too), so a retry can only find or file that record.
-  let record = toRecord(input, accountId, new Date());
+  let record: ListingAdRecord = toRecord(input, accountId, new Date());
   let at = now;
   let since = now - REMEMBER_MS;
   let lookFirst = body.retry === true;
@@ -211,7 +224,7 @@ export const POST: APIRoute = async ({ request }) => {
   }
 
   const entry = { at, record } as Submission;
-  entry.outcome = attempt(record, lookFirst, since).then((result) => {
+  entry.outcome = attempt(record, email, lookFirst, since).then((result) => {
     if (result.kind === "created") entry.id = result.id;
     if (result.kind === "uncertain") entry.settled = Date.now();
     return result;

@@ -2,7 +2,8 @@
 //   npm run check:listing-ad
 // Runs the real route module (TypeScript via Node's type stripping) and covers field
 // mapping + trusted account association, rejection of unauthenticated and invalid
-// requests, duplicate-submission protection, and CRM failure handling.
+// requests, duplicate-submission protection, CRM failure handling, and the Contact
+// lookup (the sender's Contact under the brokerage's Account).
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
@@ -62,7 +63,15 @@ Date.now = () => realNow() + clockOffset;
 // ---- Fake Zoho: token endpoint, Insert Records, Get Records ----
 // Like Zoho, Get Records answers with the picklist label, not the stored value.
 const PICKLIST_LABELS = { "Extend Existing Ad Campaign": "Extend Existing Campaign" };
-const crm = { tokens: 0, inserts: [], records: [], script: [] };
+const crm = { tokens: 0, inserts: [], records: [], script: [], searches: 0, searchFails: false };
+const CONTACT_ID = "3201000000000101";
+// Like Zoho's `email` search: every email field, partial and case-insensitive matches.
+const contacts = [
+  { id: CONTACT_ID, Email: "Coordinator@Example.com", Secondary_Email: null, Account_Name: { name: "Team A", id: ACCOUNT_ID } },
+  { id: "3201000000000102", Email: "other@example.com", Secondary_Email: "second@example.com", Account_Name: { name: "Team A", id: ACCOUNT_ID } },
+  { id: "3201000000000103", Email: "elsewhere@example.com", Secondary_Email: null, Account_Name: { name: "Another team", id: "3201000000000002" } },
+  { id: "3201000000000104", Email: "ator@example.com", Secondary_Email: null, Account_Name: { name: "Team A", id: ACCOUNT_ID } }
+];
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
   if (url === "https://accounts.zohocloud.ca/oauth/v2/token") {
@@ -84,6 +93,13 @@ globalThis.fetch = async (input, init = {}) => {
     if (behaviour === "lost") throw new TypeError("fetch failed"); // stored, but the answer never arrives
     await new Promise((resolve) => setTimeout(resolve, 25)); // a duplicate click lands mid-flight
     return Response.json({ data: [{ code: "SUCCESS", details: { id }, status: "success" }] }, { status: 201 });
+  }
+  if (url.startsWith("https://crm.test/crm/v8/Contacts/search?")) {
+    crm.searches += 1;
+    if (crm.searchFails) return Response.json({ code: "INTERNAL_ERROR", status: "error" }, { status: 500 });
+    const wanted = new URL(url).searchParams.get("email").toLowerCase();
+    const rows = contacts.filter((c) => [c.Email, c.Secondary_Email].some((e) => e && e.toLowerCase().includes(wanted.split("@")[0].slice(-4))));
+    return rows.length ? Response.json({ data: rows, info: { count: rows.length } }) : new Response(null, { status: 204 });
   }
   if (url.startsWith("https://crm.test/crm/v8/Listing_Ads?")) {
     const query = new URL(url).searchParams;
@@ -184,7 +200,8 @@ await check("maps every field and files it under the profile's Account", async (
     Campaign_Status: "New Order",
     Brokerage: { id: ACCOUNT_ID },
     Dropbox_Google_Drive: valid.photos_url,
-    Notes_Special_Requests: valid.special_notes
+    Notes_Special_Requests: valid.special_notes,
+    Contact: { id: CONTACT_ID } // the sender's Contact, matched by email in any letter case
   });
   assert.deepEqual(r.body, { ok: true, record_id: crm.records[0].id, record_name: `12 Main St, Kelowna - ${today}` });
 });
@@ -301,6 +318,30 @@ await check("after a restart, the browser's retry flag still finds an unanswered
   assert.equal(r.status, 201);
   assert.equal(r.body.record_id, stored);
   assert.equal(crm.inserts.length, count);
+});
+
+await check("the Contact is the sender's own, under this Account, or left empty", async () => {
+  const contactOf = async (email) => {
+    const r = await post({ ...valid, listing_address: "2 Contact Ct", submission_id: newId() }, { email });
+    assert.equal(r.status, 201);
+    return crm.inserts.at(-1).body.data[0].Contact;
+  };
+  writeClient("team-a", { zoho_account_id: ACCOUNT_ID, emails: ["@example.com"] });
+  assert.deepEqual(await contactOf("second@example.com"), { id: "3201000000000102" }, "Secondary Email counts");
+  assert.equal(await contactOf("elsewhere@example.com"), undefined, "a Contact under another Account is never used");
+  assert.equal(await contactOf("nobody@example.com"), undefined, "no Contact: the order still goes through");
+  assert.equal(await contactOf("admin@example.com"), undefined, "an admin sending for a team gets no Contact");
+  writeClient("team-a", { zoho_account_id: ACCOUNT_ID });
+  crm.searchFails = true;
+  assert.equal(await contactOf("coordinator@example.com"), undefined, "a failed lookup never blocks the order");
+  crm.searchFails = false;
+});
+
+await check("a double click looks the Contact up once and still makes one record", async () => {
+  const [inserts, searches, id] = [crm.inserts.length, crm.searches, newId()];
+  await Promise.all([post({ ...valid, listing_address: "4 Once Ln", submission_id: id }), post({ ...valid, listing_address: "4 Once Ln", submission_id: id })]);
+  assert.equal(crm.inserts.length, inserts + 1);
+  assert.equal(crm.searches, searches + 1);
 });
 
 console.log(`listing-ad submission boundary: ${passed} checks passed`);

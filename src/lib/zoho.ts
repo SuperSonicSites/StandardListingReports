@@ -175,3 +175,54 @@ export async function findContactId(email: string, accountId: string): Promise<s
     return undefined;
   }
 }
+
+export type ZohoContact = { id: string; name: string; email: string };
+
+/** The Contacts under one Account (for the admin's report-Contact picker). Throws when CRM can't be read. */
+export async function listAccountContacts(accountId: string): Promise<ZohoContact[]> {
+  const query = new URLSearchParams({ fields: "First_Name,Last_Name,Email", per_page: "200" });
+  const response = await call(`/crm/v8/Accounts/${encodeURIComponent(accountId)}/Contacts?${query}`);
+  if (response.status === 204) return [];
+  const body = (await response.json().catch(() => null)) as { data?: unknown; code?: string } | null;
+  if (!response.ok || !Array.isArray(body?.data)) {
+    throw new Error(`list Account Contacts failed: HTTP ${response.status} ${body?.code ?? ""}`.trim());
+  }
+  return (body.data as Record<string, any>[])
+    .map((row) => ({
+      id: String(row.id),
+      name: [row.First_Name, row.Last_Name].filter(Boolean).join(" ").trim() || "(no name)",
+      email: String(row.Email ?? "")
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The Account a Contact sits under: its id, null when the Contact doesn't exist or has none. Throws when CRM can't be read. */
+export async function contactAccountId(contactId: string): Promise<string | null> {
+  const response = await call(`/crm/v8/Contacts/${encodeURIComponent(contactId)}?fields=Account_Name`);
+  if (response.status === 204 || response.status === 404) return null;
+  const body = (await response.json().catch(() => null)) as { data?: Record<string, any>[]; code?: string } | null;
+  if (body?.code === "INVALID_DATA" || body?.code === "RECORD_NOT_FOUND") return null;
+  if (!response.ok || !Array.isArray(body?.data)) {
+    throw new Error(`read Contact failed: HTTP ${response.status} ${body?.code ?? ""}`.trim());
+  }
+  const id = body.data[0]?.Account_Name?.id;
+  return id ? String(id) : null;
+}
+
+/** Add a Note to a record. Best effort: answers whether CRM confirmed it, never throws. */
+export async function addNote(module: string, recordId: string, title: string, content: string): Promise<boolean> {
+  try {
+    const response = await call(`/crm/v8/${module}/${encodeURIComponent(recordId)}/Notes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data: [{ Note_Title: title, Note_Content: content }] })
+    });
+    const body = (await response.json().catch(() => null)) as { data?: { code?: string }[] } | null;
+    const ok = response.ok && body?.data?.[0]?.code === "SUCCESS";
+    if (!ok) console.error(`[zoho] note on ${module} failed: HTTP ${response.status}`);
+    return ok;
+  } catch {
+    console.error(`[zoho] note on ${module}: no response`);
+    return false;
+  }
+}

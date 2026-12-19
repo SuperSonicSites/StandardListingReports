@@ -1,13 +1,22 @@
 ---
 import { MARKET_KEYS, MARKETS } from "../lib/market";
 import type { ClientProfile } from "../lib/types";
+import type { ZohoContact } from "../lib/zoho";
 
 interface Props {
   client?: ClientProfile;
   existing?: { slug: string; name: string }[];
+  // The Account's Contacts from Zoho CRM (edit only); without them the report
+  // Contact is typed as a record ID, and reportContactsNote says why.
+  reportContacts?: ZohoContact[];
+  reportContactsNote?: string;
 }
 
-const { client, existing = [] } = Astro.props;
+const { client, existing = [], reportContacts, reportContactsNote = "" } = Astro.props;
+const reportContactId = client?.zoho_report_contact_id ?? "";
+// A saved Contact that is no longer under the Account still shows, so saving the
+// form unchanged never drops it silently (the save then rejects it with a reason).
+const reportContactMissing = Boolean(reportContacts && reportContactId && !reportContacts.some((c) => c.id === reportContactId));
 const isEdit = Boolean(client);
 // Uploaded logos are stored as data URIs — never prefill those into the URL input.
 const logoUrlValue = client?.logo_url.startsWith("data:")
@@ -429,6 +438,47 @@ const intCount = [
           set up yet.
         </p>
         <p class="err-note" data-err-for="zoho_account_id" hidden></p>
+      </div>
+
+      <div class="field" style="max-width: 520px">
+        <label class="field-label" for="f-report-contact">Report Contact (Zoho CRM)</label>
+        {
+          reportContacts ? (
+            <select id="f-report-contact" name="zoho_report_contact_id" data-field="zoho_report_contact_id">
+              <option value="" selected={!reportContactId}>No report Contact</option>
+              {reportContactMissing && (
+                <option value={reportContactId} selected>
+                  Saved Contact {reportContactId} (no longer under this Account)
+                </option>
+              )}
+              {reportContacts.map((contact) => (
+                <option value={contact.id} selected={contact.id === reportContactId}>
+                  {contact.email ? `${contact.name} (${contact.email})` : contact.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              id="f-report-contact"
+              name="zoho_report_contact_id"
+              value={reportContactId}
+              placeholder="3201000001234567"
+              inputmode="numeric"
+              data-field="zoho_report_contact_id"
+              style="font-family: ui-monospace, monospace"
+            />
+          )
+        }
+        <p class="field-hint">
+          Who gets this client&rsquo;s reports. Every listing ad request is linked to
+          this Contact in Zoho CRM, and the report email goes to them.
+          {reportContacts
+            ? " The list shows the Contacts under the Account above; add someone to the Account in Zoho CRM to see them here."
+            : client?.zoho_account_id
+              ? ` ${reportContactsNote} Paste the long number at the end of the Contact’s page address in Zoho CRM.`
+              : " Save the client with its Zoho CRM Account ID first, then pick the Contact here."}
+        </p>
+        <p class="err-note" data-err-for="zoho_report_contact_id" hidden></p>
       </div>
 
       <div class="field" style="max-width: 520px">

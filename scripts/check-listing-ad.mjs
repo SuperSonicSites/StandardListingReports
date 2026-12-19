@@ -63,7 +63,8 @@ Date.now = () => realNow() + clockOffset;
 // ---- Fake Zoho: token endpoint, Insert Records, Get Records ----
 // Like Zoho, Get Records answers with the picklist label, not the stored value.
 const PICKLIST_LABELS = { "Extend Existing Ad Campaign": "Extend Existing Campaign" };
-const crm = { tokens: 0, inserts: [], records: [], script: [], searches: 0, searchFails: false };
+const crm = { tokens: 0, inserts: [], records: [], script: [], searches: 0, searchFails: false, notes: [] };
+const STALE_CONTACT_ID = "3201000000000999"; // deleted in CRM: an insert naming it is refused
 const CONTACT_ID = "3201000000000101";
 // Like Zoho's `email` search: every email field, partial and case-insensitive matches.
 const contacts = [
@@ -87,12 +88,20 @@ globalThis.fetch = async (input, init = {}) => {
     }
     if (behaviour === "dropped") throw new TypeError("fetch failed"); // never reached Zoho
     const sent = JSON.parse(init.body);
+    if (sent.data[0].Contact?.id === STALE_CONTACT_ID) {
+      return Response.json({ data: [{ code: "INVALID_DATA", details: { api_name: "Contact", json_path: "$.data[0].Contact" }, status: "error" }] }, { status: 400 });
+    }
     const id = String(3201000009000000n + BigInt(crm.inserts.length));
     crm.inserts.push({ body: sent, auth: new Headers(init.headers).get("authorization") });
     crm.records.unshift({ id, ...sent.data[0], Created_Time: new Date(Date.now()).toISOString() });
     if (behaviour === "lost") throw new TypeError("fetch failed"); // stored, but the answer never arrives
     await new Promise((resolve) => setTimeout(resolve, 25)); // a duplicate click lands mid-flight
     return Response.json({ data: [{ code: "SUCCESS", details: { id }, status: "success" }] }, { status: 201 });
+  }
+  const note = url.match(/^https:\/\/crm\.test\/crm\/v8\/Listing_Ads\/(\d+)\/Notes$/);
+  if (note && init.method === "POST") {
+    crm.notes.push({ record: note[1], ...JSON.parse(init.body).data[0] });
+    return Response.json({ data: [{ code: "SUCCESS", details: { id: "1" }, status: "success" }] }, { status: 201 });
   }
   if (url.startsWith("https://crm.test/crm/v8/Contacts/search?")) {
     crm.searches += 1;
@@ -342,6 +351,37 @@ await check("a double click looks the Contact up once and still makes one record
   await Promise.all([post({ ...valid, listing_address: "4 Once Ln", submission_id: id }), post({ ...valid, listing_address: "4 Once Ln", submission_id: id })]);
   assert.equal(crm.inserts.length, inserts + 1);
   assert.equal(crm.searches, searches + 1);
+});
+
+await check("the client's report Contact wins, with no lookup", async () => {
+  writeClient("team-a", { zoho_account_id: ACCOUNT_ID, zoho_report_contact_id: "3201000000000102" });
+  const searches = crm.searches;
+  assert.equal((await post({ ...valid, listing_address: "1 Report Rd", submission_id: newId() })).status, 201);
+  assert.deepEqual(crm.inserts.at(-1).body.data[0].Contact, { id: "3201000000000102" });
+  assert.equal(crm.searches, searches);
+  writeClient("team-a", { zoho_account_id: ACCOUNT_ID });
+});
+
+await check("a report Contact CRM refuses is dropped, the order filed and flagged", async () => {
+  writeClient("team-a", { zoho_account_id: ACCOUNT_ID, zoho_report_contact_id: STALE_CONTACT_ID });
+  const [inserts, notes] = [crm.inserts.length, crm.notes.length];
+  const r = await post({ ...valid, listing_address: "3 Stale St", submission_id: newId() });
+  assert.equal(r.status, 201);
+  assert.equal(crm.inserts.length, inserts + 1);
+  assert.equal("Contact" in crm.inserts.at(-1).body.data[0], false);
+  assert.equal(crm.notes.length, notes + 1);
+  assert.equal(crm.notes.at(-1).record, r.body.record_id);
+  writeClient("team-a", { zoho_account_id: ACCOUNT_ID });
+});
+
+await check("an order with no Contact gets a Note; one with a Contact doesn't", async () => {
+  const notes = crm.notes.length;
+  const none = await post({ ...valid, listing_address: "5 Note Ave", submission_id: newId() }, { email: "admin@example.com" });
+  assert.equal(none.status, 201);
+  assert.equal(crm.notes.length, notes + 1);
+  assert.equal(crm.notes.at(-1).Note_Title, "No Contact linked");
+  assert.equal((await post({ ...valid, listing_address: "6 Linked Ln", submission_id: newId() })).status, 201);
+  assert.equal(crm.notes.length, notes + 1);
 });
 
 console.log(`listing-ad submission boundary: ${passed} checks passed`);

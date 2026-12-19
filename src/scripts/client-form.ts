@@ -15,6 +15,7 @@ const LABELS: Record<string, string> = {
   brokerage_address: "Brokerage address",
   emails: "Authorized emails",
   zoho_account_id: "Zoho CRM Account ID",
+  zoho_report_contact_id: "Report Contact (Zoho CRM)",
   dashboard_url: "Analytics dashboard link",
   logo: "Logo"
 };
@@ -199,6 +200,9 @@ export function initClientForm() {
     const zoho = v("zoho_account_id");
     if (zoho && !/^\d{10,25}$/.test(zoho))
       errs.zoho_account_id = "Paste the Account’s record ID — the long number from its Zoho CRM page address.";
+    const reportContact = v("zoho_report_contact_id");
+    if (reportContact && !/^\d{10,25}$/.test(reportContact))
+      errs.zoho_report_contact_id = "Paste the Contact’s record ID — the long number from its Zoho CRM page address.";
     const dashboard = v("dashboard_url");
     if (dashboard && !/^https?:\/\/\S+$/i.test(dashboard))
       errs.dashboard_url = "Paste the full https:// link to the dashboard.";

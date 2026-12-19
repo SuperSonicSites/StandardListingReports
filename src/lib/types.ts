@@ -18,6 +18,10 @@ export type ClientProfile = {
   // from /c/<slug>/ads are filed under it — set by the agency here, never taken
   // from the browser. Optional: without it the portal shows listing ads as not set up.
   zoho_account_id?: string;
+  // Who gets this client's reports: a Contact (record id) under that Account, picked
+  // by the agency in client setup and checked against the Account when saved. Every
+  // listing-ad request is linked to it, so the CRM's report email has a recipient.
+  zoho_report_contact_id?: string;
   // The client's analytics dashboard (GA4, social media, etc.). Optional — the
   // portal only shows the "Dashboard" card when this is set.
   dashboard_url?: string;

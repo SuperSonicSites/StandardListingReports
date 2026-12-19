@@ -3,7 +3,7 @@ import { canAccessClient, sessionEmail } from "../../lib/auth";
 import { normalizeListingAd, validateListingAd, type ListingAdInput } from "../../lib/listing-ads";
 import { readClient } from "../../lib/storage";
 import type { ClientProfile } from "../../lib/types";
-import { createRecord, findContactId, listRecentRecords, zohoConfigured } from "../../lib/zoho";
+import { addNote, createRecord, findContactId, listRecentRecords, zohoConfigured } from "../../lib/zoho";
 
 export const prerender = false;
 
@@ -57,7 +57,7 @@ const CAMPAIGN_TYPE_VALUES: Record<string, string> = {
   "Extend Existing Campaign": "Extend Existing Ad Campaign"
 };
 
-function toRecord(input: ListingAdInput, accountId: string, now: Date) {
+function toRecord(input: ListingAdInput, accountId: string, reportContactId: string | undefined, now: Date) {
   const day = vancouverDay(now);
   return {
     // The full address is in Listing_Address; the name cuts it to fit 120 characters.
@@ -69,17 +69,24 @@ function toRecord(input: ListingAdInput, accountId: string, now: Date) {
     Realtor_Stats: input.realtor_stats_url,
     Campaign_Status: "New Order",
     Brokerage: { id: accountId },
+    ...(reportContactId ? { Contact: { id: reportContactId } } : {}),
     ...(input.photos_url ? { Dropbox_Google_Drive: input.photos_url } : {}),
     ...(input.special_notes ? { Notes_Special_Requests: input.special_notes } : {})
   };
 }
 
-// Contact is the person who sent the order: the CRM Contact under the brokerage's Account
-// whose email is the signed-in email. The report email draft goes to this Contact. The
-// old Zoho form set it; without it "Make Report Email Draft" has nobody to write to.
-// No match (an admin sending for a team, or an address that isn't a Contact yet) leaves
-// it empty for staff to pick, as before: the app never creates Contacts.
-type ListingAdRecord = ReturnType<typeof toRecord> & { Contact?: { id: string } };
+// Contact is who gets the report: the CRM's report email draft goes to it, and without
+// it "Make Report Email Draft" has nobody to write to. First choice is the client's
+// report Contact from client setup (checked against the Account when saved). Without
+// one, the Contact under the Account whose email is the signed-in email. Neither: the
+// order still goes in, with a Note on the record saying the Contact is missing. The app
+// never creates Contacts.
+type ListingAdRecord = Omit<ReturnType<typeof toRecord>, "Contact"> & { Contact?: { id: string } };
+const NO_CONTACT_NOTE = {
+  title: "No Contact linked",
+  content:
+    "The Supersonic Realtors app couldn't link a Contact to this listing ad, so the report email has nobody to go to. Set the Contact here, and set this client's report Contact in the app's client setup so new orders get it."
+};
 
 // Written fields that identify a request (Name is only the address plus a day).
 const MATCHED = ["Listing_Address", "Ad_Budget", "Location_Targeting", "Realtor_Stats", "Dropbox_Google_Drive", "Notes_Special_Requests"] as const;
@@ -102,11 +109,19 @@ async function findEarlier(record: ListingAdRecord, since: number): Promise<stri
   return match ? String(match.id) : undefined;
 }
 
+async function flagNoContact(record: ListingAdRecord, id: string) {
+  console.error(`[listing-ad] ${MODULE} record ${id} has no Contact (Account ${record.Brokerage.id})`);
+  await addNote(MODULE, id, NO_CONTACT_NOTE.title, NO_CONTACT_NOTE.content);
+}
+
 async function attempt(record: ListingAdRecord, email: string, lookFirst: boolean, since: number): Promise<Outcome> {
   if (lookFirst) {
     try {
       const id = await findEarlier(record, since);
-      if (id) return { kind: "created", id, name: record.Name };
+      if (id) {
+        if (!record.Contact) await flagNoContact(record, id);
+        return { kind: "created", id, name: record.Name };
+      }
     } catch (error) {
       console.error("[listing-ad] could not check CRM for an earlier record:", error instanceof Error ? error.message : error);
       return { kind: "uncertain" }; // can't tell — never risk a duplicate
@@ -117,10 +132,18 @@ async function attempt(record: ListingAdRecord, email: string, lookFirst: boolea
   if (!record.Contact) {
     const contactId = await findContactId(email, record.Brokerage.id);
     if (contactId) record.Contact = { id: contactId };
-    else console.log(`[listing-ad] no Contact under Account ${record.Brokerage.id} for the sender's email`);
   }
-  const outcome = await createRecord(MODULE, record);
-  return outcome.kind === "created" ? { ...outcome, name: record.Name } : outcome;
+  let outcome = await createRecord(MODULE, record);
+  if (outcome.kind === "rejected" && outcome.field === "Contact" && record.Contact) {
+    // The saved report Contact was deleted or merged in CRM: file the order without it
+    // (a rejection means nothing was created) rather than turn the coordinator away.
+    console.error(`[listing-ad] CRM refused Contact ${record.Contact.id}; filing without it`);
+    delete record.Contact;
+    outcome = await createRecord(MODULE, record);
+  }
+  if (outcome.kind !== "created") return outcome;
+  if (!record.Contact) await flagNoContact(record, outcome.id);
+  return { ...outcome, name: record.Name };
 }
 
 function respond(outcome: Outcome, replay: boolean) {
@@ -205,7 +228,7 @@ export const POST: APIRoute = async ({ request }) => {
 
   // One submission id is one request. While it is unanswered its content stays the first
   // attempt's (the browser locks the form too), so a retry can only find or file that record.
-  let record: ListingAdRecord = toRecord(input, accountId, new Date());
+  let record: ListingAdRecord = toRecord(input, accountId, client.zoho_report_contact_id, new Date());
   let at = now;
   let since = now - REMEMBER_MS;
   let lookFirst = body.retry === true;

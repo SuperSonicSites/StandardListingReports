@@ -6,6 +6,7 @@ import { isMarketKey } from "../../lib/market";
 import type { ClientProfile } from "../../lib/types";
 import { brandedErrorPage } from "../../lib/error-page";
 import { redirectWithFlash } from "../../lib/flash";
+import { contactAccountId, zohoConfigured } from "../../lib/zoho";
 
 export const prerender = false;
 
@@ -108,6 +109,33 @@ export const POST: APIRoute = async ({ request }) => {
     return errorPage(400, "Zoho CRM Account ID must be the Account's record ID — the long number from its Zoho CRM page address.");
   }
 
+  // Who gets this client's reports: a Contact under that Account. Checked in CRM
+  // whenever it or the Account changes, so an order can't be linked to another
+  // brokerage's Contact.
+  const reportContactId = field(form, "zoho_report_contact_id");
+  if (reportContactId) {
+    if (!/^\d{10,25}$/.test(reportContactId)) {
+      return errorPage(400, "Report Contact must be the Contact's record ID — the long number from its Zoho CRM page address.");
+    }
+    if (!zohoAccountId) {
+      return errorPage(400, "Set the Zoho CRM Account ID before choosing a report Contact.");
+    }
+    if (reportContactId !== existing?.zoho_report_contact_id || zohoAccountId !== existing?.zoho_account_id) {
+      if (!zohoConfigured()) {
+        return errorPage(503, "Zoho CRM isn’t connected on this server, so the report Contact can’t be checked. Nothing was saved.");
+      }
+      let owner: string | null;
+      try {
+        owner = await contactAccountId(reportContactId);
+      } catch {
+        return errorPage(503, "We couldn’t reach Zoho CRM to check the report Contact. Nothing was saved — try again in a minute.");
+      }
+      if (owner !== zohoAccountId) {
+        return errorPage(400, "That report Contact isn’t under this client’s Zoho CRM Account. Pick a Contact from the list, or add the person to the Account in Zoho CRM first.");
+      }
+    }
+  }
+
   // Listing websites: the portfolio host is a bare hostname (never a scheme or path,
   // it is spliced into addresses the app shows) and the Stripe Customer is a cus_ id.
   const portfolioHost = field(form, "portfolio_host").toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
@@ -192,6 +220,7 @@ export const POST: APIRoute = async ({ request }) => {
     brokerage_contact: field(form, "brokerage_contact"),
     emails,
     ...(zohoAccountId ? { zoho_account_id: zohoAccountId } : {}),
+    ...(reportContactId ? { zoho_report_contact_id: reportContactId } : {}),
     ...(portfolioHost ? { portfolio_host: portfolioHost } : {}),
     // A blank field on edit keeps the id the app created on the client's first order.
     ...(stripeCustomerId || existing?.stripe_customer_id ? { stripe_customer_id: stripeCustomerId || existing?.stripe_customer_id } : {}),

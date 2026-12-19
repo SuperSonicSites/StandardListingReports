@@ -4,6 +4,7 @@ import SiteHeader from "../../../../components/SiteHeader.astro";
 import ClientForm from "../../../../components/ClientForm.astro";
 import ErrorCard from "../../../../components/ErrorCard.astro";
 import { readClient } from "../../../../lib/storage";
+import { listAccountContacts, zohoConfigured, type ZohoContact } from "../../../../lib/zoho";
 
 const clientSlug = Astro.params.clientSlug ?? "";
 let client;
@@ -12,6 +13,20 @@ try {
   client = await readClient(clientSlug);
 } catch {
   Astro.response.status = 404;
+}
+
+// The report-Contact picker lists the Account's Contacts live from Zoho CRM. When
+// that list can't be had, the form falls back to typing the Contact's record ID.
+let reportContacts: ZohoContact[] | undefined;
+let reportContactsNote = "";
+if (client?.zoho_account_id && zohoConfigured()) {
+  try {
+    reportContacts = await listAccountContacts(client.zoho_account_id);
+  } catch {
+    reportContactsNote = "Zoho CRM didn’t answer, so the Contact list couldn’t load. Paste the Contact’s record ID instead, or reload to try again.";
+  }
+} else if (client?.zoho_account_id) {
+  reportContactsNote = "Zoho CRM isn’t connected on this server, so the Contact list can’t load.";
 }
 ---
 
@@ -48,7 +63,7 @@ try {
           </p>
         </header>
 
-        <ClientForm client={client} />
+        <ClientForm client={client} reportContacts={reportContacts} reportContactsNote={reportContactsNote} />
       </main>
     ) : (
       <ErrorCard

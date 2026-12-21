@@ -65,6 +65,7 @@ Date.now = () => realNow() + clockOffset;
 const PICKLIST_LABELS = { "Extend Existing Ad Campaign": "Extend Existing Campaign" };
 const crm = { tokens: 0, inserts: [], records: [], script: [], searches: 0, searchFails: false, notes: [] };
 const STALE_CONTACT_ID = "3201000000000999"; // deleted in CRM: an insert naming it is refused
+const NO_SCOPE_CONTACT_ID = "3201000000000888"; // the token may not touch Contacts: the whole insert is refused
 const CONTACT_ID = "3201000000000101";
 // Like Zoho's `email` search: every email field, partial and case-insensitive matches.
 const contacts = [
@@ -88,6 +89,9 @@ globalThis.fetch = async (input, init = {}) => {
     }
     if (behaviour === "dropped") throw new TypeError("fetch failed"); // never reached Zoho
     const sent = JSON.parse(init.body);
+    if (sent.data[0].Contact?.id === NO_SCOPE_CONTACT_ID) {
+      return Response.json({ code: "OAUTH_SCOPE_MISMATCH", details: {}, status: "error" }, { status: 401 });
+    }
     if (sent.data[0].Contact?.id === STALE_CONTACT_ID) {
       return Response.json({ data: [{ code: "INVALID_DATA", details: { api_name: "Contact", json_path: "$.data[0].Contact" }, status: "error" }] }, { status: 400 });
     }
@@ -371,6 +375,17 @@ await check("a report Contact CRM refuses is dropped, the order filed and flagge
   assert.equal("Contact" in crm.inserts.at(-1).body.data[0], false);
   assert.equal(crm.notes.length, notes + 1);
   assert.equal(crm.notes.at(-1).record, r.body.record_id);
+  writeClient("team-a", { zoho_account_id: ACCOUNT_ID });
+});
+
+await check("a token not allowed to link Contacts still files the order, flagged", async () => {
+  writeClient("team-a", { zoho_account_id: ACCOUNT_ID, zoho_report_contact_id: NO_SCOPE_CONTACT_ID });
+  const [inserts, notes] = [crm.inserts.length, crm.notes.length];
+  const r = await post({ ...valid, listing_address: "4 Scope St", submission_id: newId() });
+  assert.equal(r.status, 201);
+  assert.equal(crm.inserts.length, inserts + 1);
+  assert.equal("Contact" in crm.inserts.at(-1).body.data[0], false);
+  assert.equal(crm.notes.length, notes + 1);
   writeClient("team-a", { zoho_account_id: ACCOUNT_ID });
 });
 

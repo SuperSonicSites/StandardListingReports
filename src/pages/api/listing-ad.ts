@@ -134,9 +134,10 @@ async function attempt(record: ListingAdRecord, email: string, lookFirst: boolea
     if (contactId) record.Contact = { id: contactId };
   }
   let outcome = await createRecord(MODULE, record);
-  if (outcome.kind === "rejected" && outcome.field === "Contact" && record.Contact) {
-    // The saved report Contact was deleted or merged in CRM: file the order without it
-    // (a rejection means nothing was created) rather than turn the coordinator away.
+  if (outcome.kind === "rejected" && record.Contact && (outcome.field === "Contact" || [401, 403].includes(outcome.status))) {
+    // CRM refused the Contact (deleted or merged, a mistyped saved ID, or a token not
+    // allowed to touch Contacts): file the order without it (a rejection means nothing
+    // was created) rather than turn the coordinator away. A real outage fails again.
     console.error(`[listing-ad] CRM refused Contact ${record.Contact.id}; filing without it`);
     delete record.Contact;
     outcome = await createRecord(MODULE, record);

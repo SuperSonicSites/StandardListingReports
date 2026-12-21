@@ -111,8 +111,11 @@ export const POST: APIRoute = async ({ request }) => {
 
   // Who gets this client's reports: a Contact under that Account. Checked in CRM
   // whenever it or the Account changes, so an order can't be linked to another
-  // brokerage's Contact.
+  // brokerage's Contact. When CRM won't answer (the app's Zoho token may not be
+  // allowed to read Contacts), the ID is saved unchecked and the admin is told:
+  // an admin types it, and an order whose Contact CRM refuses is still filed.
   const reportContactId = field(form, "zoho_report_contact_id");
+  let unchecked = false;
   if (reportContactId) {
     if (!/^\d{10,25}$/.test(reportContactId)) {
       return errorPage(400, "Report Contact must be the Contact's record ID — the long number from its Zoho CRM page address.");
@@ -121,16 +124,14 @@ export const POST: APIRoute = async ({ request }) => {
       return errorPage(400, "Set the Zoho CRM Account ID before choosing a report Contact.");
     }
     if (reportContactId !== existing?.zoho_report_contact_id || zohoAccountId !== existing?.zoho_account_id) {
-      if (!zohoConfigured()) {
-        return errorPage(503, "Zoho CRM isn’t connected on this server, so the report Contact can’t be checked. Nothing was saved.");
-      }
-      let owner: string | null;
+      let owner: string | null | undefined;
       try {
-        owner = await contactAccountId(reportContactId);
-      } catch {
-        return errorPage(503, "We couldn’t reach Zoho CRM to check the report Contact. Nothing was saved — try again in a minute.");
+        if (zohoConfigured()) owner = await contactAccountId(reportContactId);
+      } catch (error) {
+        console.error("[client] report Contact check:", error instanceof Error ? error.message : error);
       }
-      if (owner !== zohoAccountId) {
+      unchecked = owner === undefined;
+      if (!unchecked && owner !== zohoAccountId) {
         return errorPage(400, "That report Contact isn’t under this client’s Zoho CRM Account. Pick a Contact from the list, or add the person to the Account in Zoho CRM first.");
       }
     }
@@ -235,6 +236,8 @@ export const POST: APIRoute = async ({ request }) => {
   await writeClient(client);
   return redirectWithFlash(
     `/c/${client.slug}/`,
-    isEdit ? "Changes saved." : "Client created — this is their report form."
+    `${isEdit ? "Changes saved." : "Client created — this is their report form."}${
+      unchecked ? " Zoho CRM couldn’t confirm the report Contact, so it was saved as typed — double-check the ID." : ""
+    }`
   );
 };
